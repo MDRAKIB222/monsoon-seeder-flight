@@ -1,6 +1,6 @@
 # MONSOON SEEDER — Haor to Hills
 
-[![make.fun · best-flight-game-20261220-1200](https://make.fun/badge/best-flight-game-20261220-1200.svg)](https://make.fun/bounty/best-flight-game-20261220-1200?utm_source=github&utm_medium=readme&utm_campaign=best-flight-game-20261220-1200)
+![rank](https://make.fun/badge/best-flight-game-20261220-1200/MDRAKIB222/monsoon-seeder-flight/rank.svg) ![reward](https://make.fun/badge/best-flight-game-20261220-1200/MDRAKIB222/monsoon-seeder-flight/reward.svg)
 
 The rains are coming. Fly a crop-duster through 12 gates and drop seed pods
 on glowing fields across four legs — haor wetlands, terraced tea hills, an
