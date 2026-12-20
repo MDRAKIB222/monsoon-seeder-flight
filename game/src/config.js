@@ -1,61 +1,29 @@
-// Every tuning number and colour in one place. The playfield is a fixed 1280x720 logical area;
-// the renderer scales it to the window, so no rule below depends on the screen size.
-
-export const FIELD = { width: 1280, height: 720, groundY: 664 };
-
-/** The simulation's fixed step, in seconds: 60 updates a second whatever the display's rate. */
-export const STEP = 1 / 60;
-
-export const PLAYER = {
-  width: 72,
-  height: 24,
-  speed: 560,
-  invulnerable: 1.5,
-};
-
-export const LIVES = 3;
-
-export const BLOCK = {
-  minWidth: 40,
-  maxWidth: 110,
-  height: 36,
-  speed: 240,
-  speedPerLevel: 30,
-  speedJitter: 90,
-  interval: 0.55,
-  intervalScale: 0.88,
-  minInterval: 0.14,
-  dodgePoints: 1,
-};
-
-export const COIN = {
-  size: 24,
-  speed: 190,
-  speedPerLevel: 14,
-  interval: 1.4,
-  intervalJitter: 0.8,
-  points: 10,
-};
-
-/** Seconds of play per level, and the last level: speeds and spawn rates stop growing there. */
-export const LEVEL = { seconds: 12, max: 12 };
-
-/** How many falling things can exist at once; the pool is allocated once, at boot. */
-export const POOL_SIZE = 64;
-
-export const PALETTE = {
-  backdrop: '#11141b',
-  sky: '#1b1f2a',
-  ground: '#2a3040',
-  player: '#4fc3f7',
-  block: '#e5534b',
-  coin: '#f2c94c',
-  panel: '#252b38',
-  text: '#eef1f5',
-  muted: '#8b93a3',
-};
-
-export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
-
-/** Where the best score is kept between visits (this browser only). */
-export const BEST_KEY = 'block-dodger.best';
+// Course definition: 12 gates over 4 legs, 4 seed-drop fields, coastal strip.
+// One source of truth for every number the HUD and screenshots show.
+export const LEGS = [
+  { name: 'Haor Wetlands', z0: 0, z1: 2200 },
+  { name: 'Tea Hills', z0: 2200, z1: 4400 },
+  { name: 'Alpine Lake', z0: 4400, z1: 6600 },
+  { name: 'Coast Run', z0: 6600, z1: 8800 },
+];
+// x lateral, y altitude (world units; 1 unit = 10 ft on the HUD), z along course.
+export const GATES = [
+  { x: -60, y: 95, z: 700 }, { x: 70, y: 88, z: 1300 }, { x: -30, y: 85, z: 1900 },
+  { x: 90, y: 150, z: 2600 }, { x: -110, y: 175, z: 3300 }, { x: 40, y: 160, z: 4000 },
+  { x: -80, y: 300, z: 4700 }, { x: 100, y: 360, z: 5400 }, { x: -40, y: 386, z: 6100 },
+  { x: 80, y: 190, z: 6800 }, { x: -60, y: 120, z: 7500 }, { x: 0, y: 70, z: 8150 },
+];
+export const GATE_R = 34;
+// Seed fields sit just past gates 2, 5, 8 and 10; drop with Space.
+export const FIELDS = [
+  { x: 40, z: 1620, r: 95 }, { x: -60, z: 3650, r: 95 },
+  { x: 30, z: 5780, r: 95 }, { x: 30, z: 7120, r: 95 },
+];
+export const STRIP = { x: 0, z0: 8380, z1: 8780, halfW: 26 };
+export const START = { x: 0, y: 100, z: 0, heading: 0, speed: 52 };
+export const TIMER_START = 150; // seconds; each gate adds 8
+export const BEST_KEY = 'monsoon-seeder-best';
+export function legAt(z) {
+  for (let i = LEGS.length - 1; i >= 0; i--) if (z >= LEGS[i].z0) return i;
+  return 0;
+}

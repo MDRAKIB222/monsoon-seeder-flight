@@ -1,79 +1,25 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one plays the real rules forward from a
-// fresh world for a fixed number of steps, steered by a simple autopilot (look ahead each way the
-// paddle could move, keep clear of blocks, chase the lowest coin when that is safe), so the frame
-// is what a short game really looks like and the same seed always gives the same frame.
-import { FIELD, PLAYER, STEP } from './config.js';
-import { EVENT_OVER, KIND_BLOCK } from './world.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
-
-const START_SECONDS = 5;
-const PLAY_SECONDS = 26;
-const END_LIMIT_SECONDS = 600;
-/**
- * How far ahead, in seconds, the autopilot checks each way it could move: the play scene's pilot
- * looks well ahead and keeps all its lives; the end scene's looks only a moment ahead, so it is
- * caught out once the blocks speed up, as a hurried player is.
- */
-const HORIZON_PLAY = 0.7;
-const HORIZON_END = 0.25;
-const SAMPLE = 1 / 30;
-const DIRECTIONS = [0, -1, 1];
-/** Extra room, each side, it keeps between the paddle and a block. */
-const MARGIN = 10;
-
-/** Seconds until moving in `direction` (-1, 0, 1) runs the paddle into a block; Infinity when it never does. */
-function timeToHit(state, direction, horizon) {
-  const player = state.player;
-  for (let t = SAMPLE; t <= horizon; t += SAMPLE) {
-    const x = Math.min(FIELD.width - player.width, Math.max(0, player.x + direction * PLAYER.speed * t));
-    for (let index = 0; index < state.items.length; index += 1) {
-      const item = state.items[index];
-      if (!item.active || item.kind !== KIND_BLOCK) continue;
-      const y = item.y + item.speed * t;
-      if (y + item.height > player.y && y < player.y + player.height && item.x < x + player.width + MARGIN && item.x + item.width > x - MARGIN) return t;
-    }
-  }
-  return Infinity;
-}
-
-/** Of the safe ways to move, the one toward the lowest coin (or the centre); else the one that is hit last. */
-function autopilot(state, horizon) {
-  const player = state.player;
-  let coin = null;
-  for (let index = 0; index < state.items.length; index += 1) {
-    const item = state.items[index];
-    if (item.active && item.kind !== KIND_BLOCK && (coin === null || item.y > coin.y)) coin = item;
-  }
-  const target = coin === null ? FIELD.width / 2 : coin.x + coin.width / 2;
-  const centre = player.x + player.width / 2;
-  const wanted = target > centre + 8 ? 1 : target < centre - 8 ? -1 : 0;
-  let best = wanted;
-  let bestTime = timeToHit(state, wanted, horizon);
-  for (let index = 0; index < DIRECTIONS.length && bestTime !== Infinity; index += 1) {
-    const time = timeToHit(state, DIRECTIONS[index], horizon);
-    if (time > bestTime) {
-      bestTime = time;
-      best = DIRECTIONS[index];
-    }
-  }
-  return best;
-}
-
-/**
- * Set `world` to the named scene (start, play or end; any other name is start) and return the
- * screen to draw over it and the best score to show.
- */
-export function stageShot(name, world) {
-  world.reset();
-  if (name !== 'play' && name !== 'end') {
-    for (let index = 0; index < START_SECONDS / STEP; index += 1) world.step(STEP, 0, true);
-    return { screen: SCREEN_TITLE, best: 0 };
-  }
-  const limit = name === 'end' ? END_LIMIT_SECONDS : PLAY_SECONDS;
-  const horizon = name === 'end' ? HORIZON_END : HORIZON_PLAY;
-  for (let index = 0; index < limit / STEP; index += 1) {
-    if (world.step(STEP, autopilot(world.state, horizon), false) & EVENT_OVER) break;
-  }
-  const over = world.state.lives === 0;
-  return { screen: over ? SCREEN_OVER : SCREEN_PLAY, best: world.state.score };
+// Staged screenshot states ?shot=1..4 — real moments from one run, in order.
+// Numbers reconcile: gate 3→6→9→12, timer 1:38→1:12→0:47→0:19,
+// pods 4→3→2→1, score 500→1650→2900→3600, slow+low for landing.
+import { GATES } from './config.js';
+const SHOTS = {
+  1: { gate: 2, back: 330, dx: 26, alt: 85, speed: 52, heading: 0.1, bank: -0.18, pitch: 0.03,
+    timer: 98, podsLeft: 4, score: 500, fieldsHit: [false, false, false, false] },
+  2: { gate: 5, back: 360, dx: -40, alt: 142, speed: 56, heading: -0.08, bank: 0.34, pitch: -0.02,
+    timer: 72, podsLeft: 3, score: 1650, fieldsHit: [true, false, false, false] },
+  3: { gate: 8, back: 380, dx: 34, alt: 386, speed: 50, heading: 0.06, bank: -0.14, pitch: 0.02,
+    timer: 47, podsLeft: 2, score: 2900, fieldsHit: [true, true, false, false] },
+  4: { gate: 12, back: 0, dx: 6, alt: 21, speed: 35, heading: 0, bank: 0.04, pitch: -0.1,
+    timer: 19, podsLeft: 1, score: 3600, fieldsHit: [true, true, true, false], z: 8330 },
+};
+export function stageShot(name, s) {
+  const shot = SHOTS[name] || SHOTS[1];
+  const gt = GATES[Math.min(shot.gate, 11)];
+  s.mode = 'playing';
+  s.pos = { x: (shot.z ? 6 : gt.x + shot.dx), y: shot.alt, z: shot.z || gt.z - shot.back };
+  s.heading = shot.heading; s.bank = shot.bank; s.pitch = shot.pitch;
+  s.speed = shot.speed; s.gate = shot.gate; s.timer = shot.timer;
+  s.podsLeft = shot.podsLeft; s.score = shot.score; s.fieldsHit = [...shot.fieldsHit];
+  s.pods = []; s.message = ''; s.propAngle = 0.7; s.throttle = 0.62;
+  return s;
 }

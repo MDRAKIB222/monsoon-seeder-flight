@@ -1,53 +1,29 @@
-// Keyboard and pointer input. Held keys give a steering direction; one-shot presses (start or
-// restart, pause) are queued as bit flags and taken once by the loop, so a press between two
-// frames is never lost and never counted twice.
-
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
-
-const LEFT = new Set(['ArrowLeft', 'KeyA']);
-const RIGHT = new Set(['ArrowRight', 'KeyD']);
-const CONFIRM = new Set(['Space', 'Enter']);
-const PAUSE = new Set(['KeyP', 'Escape']);
-
-export function createInput(target) {
-  let left = false;
-  let right = false;
-  let actions = 0;
-
-  window.addEventListener('keydown', (event) => {
-    if (LEFT.has(event.code)) left = true;
-    else if (RIGHT.has(event.code)) right = true;
-    else if (CONFIRM.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_CONFIRM;
-    } else if (PAUSE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_PAUSE;
-    } else return;
-    event.preventDefault();
-  });
-  window.addEventListener('keyup', (event) => {
-    if (LEFT.has(event.code)) left = false;
-    else if (RIGHT.has(event.code)) right = false;
-  });
-  // A key released while the tab is hidden never sends keyup: let go of everything on blur.
-  window.addEventListener('blur', () => {
-    left = false;
-    right = false;
-  });
-  target.addEventListener('pointerdown', () => {
-    actions |= ACTION_CONFIRM;
-  });
-
-  return {
-    /** -1 for left, 1 for right, 0 for neither or both. */
-    direction() {
-      return (right ? 1 : 0) - (left ? 1 : 0);
-    },
-    /** The one-shot presses since the last call, as ACTION_* flags. */
-    takeActions() {
-      const taken = actions;
-      actions = 0;
-      return taken;
-    },
+// Keyboard + mouse. Held keys steer; one-shot presses queue as flags.
+export function createInput(canvas) {
+  const held = new Set();
+  const input = { steer: 0, climb: 0, throttle: 0, spray: false, mouseX: 0, mouseY: 0,
+    pressed: new Set() };
+  const keys = {
+    ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right',
+    ArrowUp: 'up', ArrowDown: 'down', KeyW: 'w', KeyS: 's', ShiftLeft: 'spray', ShiftRight: 'spray',
   };
+  window.addEventListener('keydown', e => {
+    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) e.preventDefault();
+    if (keys[e.code]) held.add(keys[e.code]);
+    if (!e.repeat) input.pressed.add(e.code);
+  });
+  window.addEventListener('keyup', e => { if (keys[e.code]) held.delete(keys[e.code]); });
+  canvas.addEventListener('pointermove', e => {
+    input.mouseX = (e.clientX / window.innerWidth - 0.5) * 2;
+    input.mouseY = (e.clientY / window.innerHeight - 0.5) * 2;
+  });
+  input.poll = () => {
+    input.steer = (held.has('right') ? 1 : 0) - (held.has('left') ? 1 : 0);
+    input.climb = (held.has('up') ? 1 : 0) - (held.has('down') ? 1 : 0);
+    input.throttle = (held.has('w') ? 1 : 0) - (held.has('s') ? 1 : 0);
+    input.spray = held.has('spray');
+    return input;
+  };
+  input.take = code => { const had = input.pressed.has(code); input.pressed.delete(code); return had; };
+  return input;
 }

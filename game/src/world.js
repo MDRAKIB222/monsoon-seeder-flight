@@ -1,124 +1,84 @@
-// The game's rules and state, with no drawing and no browser in it: the player's paddle, the
-// pool of falling blocks and coins, spawning, collisions, score, lives and level. step() advances
-// one fixed step and returns what happened as bit flags, so the caller can react without the
-// world knowing about screens or sound. Nothing here allocates after createWorld returns.
-import { BLOCK, COIN, FIELD, LEVEL, LIVES, PLAYER, POOL_SIZE } from './config.js';
+// Terrain: one heightfield, four biomes blended along the course.
+// Deterministic value-noise so screenshots and play always match.
+import { STRIP } from './config.js';
 
-export const KIND_BLOCK = 0;
-export const KIND_COIN = 1;
+function hash(ix, iz) {
+  let n = (ix * 374761393 + iz * 668265263) | 0;
+  n = (n ^ (n >> 13)) | 0; n = Math.imul(n, 1274126177);
+  return ((n ^ (n >> 16)) >>> 0) / 4294967295;
+}
+function noise(x, z) {
+  const ix = Math.floor(x), iz = Math.floor(z), fx = x - ix, fz = z - iz;
+  const sx = fx * fx * (3 - 2 * fx), sz = fz * fz * (3 - 2 * fz);
+  const a = hash(ix, iz), b = hash(ix + 1, iz), c = hash(ix, iz + 1), d = hash(ix + 1, iz + 1);
+  return a + (b - a) * sx + (c - a) * sz + (a - b - c + d) * sx * sz;
+}
+function fbm(x, z) {
+  return noise(x, z) * 0.55 + noise(x * 2.1 + 7, z * 2.1 + 3) * 0.3 + noise(x * 4.3 + 13, z * 4.3 + 9) * 0.15;
+}
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const mix = (a, b, t) => a + (b - a) * t;
 
-export const EVENT_HIT = 1;
-export const EVENT_COIN = 2;
-export const EVENT_OVER = 4;
-
-function overlaps(a, b) {
-  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+// Biome heights. The flight corridor (|x| < 320) stays below gate altitude;
+// relief grows toward the edges so every frame has real depth.
+function haorH(x, z) {
+  const chan = Math.pow(Math.abs(Math.sin(z * 0.004 + Math.sin(x * 0.002) * 2.2)), 3);
+  return 3 + fbm(x * 0.004, z * 0.004) * 9 - chan * 7 + smooth(560, 1000, Math.abs(x)) * 34;
+}
+function teaH(x, z) {
+  const ridge = fbm(x * 0.0016 + 31, z * 0.0016);
+  let h = 20 + ridge * 92 + smooth(320, 900, Math.abs(x)) * 150;
+  h = mix(h, Math.round(h / 14) * 14, 0.45); // terraces
+  return h;
+}
+function alpineH(x, z) {
+  const side = smooth(110, 620, Math.abs(x));
+  const peak = Math.pow(fbm(x * 0.0013 + 77, z * 0.0013), 1.6);
+  return 6 + side * (120 + peak * 460) + smooth(500, 1000, Math.abs(x)) * 160;
+}
+function coastH(x, z) {
+  const sea = smooth(-80, -520, x); // sea to the left
+  let h = mix(16 + fbm(x * 0.003 + 51, z * 0.003) * 46 + smooth(420, 950, x) * 150, -6, sea);
+  // Flatten the strip and its approach.
+  const flat = smooth(8280, 8420, z) * (1 - smooth(120, 260, Math.abs(x - STRIP.x)));
+  return mix(h, 10, flat);
+}
+export function terrainH(x, z) {
+  let h = haorH(x, z);
+  h = mix(h, teaH(x, z), smooth(2050, 2450, z));
+  h = mix(h, alpineH(x, z), smooth(4250, 4650, z));
+  h = mix(h, coastH(x, z), smooth(6450, 6850, z));
+  return h;
 }
 
-export function createWorld(random) {
-  const player = { x: 0, y: FIELD.groundY - PLAYER.height, width: PLAYER.width, height: PLAYER.height, invulnerable: 0 };
-  const items = [];
-  for (let index = 0; index < POOL_SIZE; index += 1) {
-    items.push({ active: false, kind: KIND_BLOCK, x: 0, y: 0, width: 0, height: 0, speed: 0 });
-  }
-  const state = { player, items, score: 0, lives: LIVES, level: 1, elapsed: 0, blockTimer: 0, coinTimer: 0 };
+const C = (r, g, b) => [r / 255, g / 255, b / 255];
+function mixC(a, b, t) { return [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)]; }
 
-  function reset() {
-    player.x = (FIELD.width - player.width) / 2;
-    player.invulnerable = 0;
-    for (const item of items) item.active = false;
-    state.score = 0;
-    state.lives = LIVES;
-    state.level = 1;
-    state.elapsed = 0;
-    state.blockTimer = BLOCK.interval;
-    state.coinTimer = COIN.interval;
-  }
-
-  function freeItem() {
-    for (let index = 0; index < items.length; index += 1) if (!items[index].active) return items[index];
-    return null;
-  }
-
-  function spawnBlock() {
-    const item = freeItem();
-    if (item === null) return;
-    item.active = true;
-    item.kind = KIND_BLOCK;
-    item.width = BLOCK.minWidth + random() * (BLOCK.maxWidth - BLOCK.minWidth);
-    item.height = BLOCK.height;
-    item.x = random() * (FIELD.width - item.width);
-    item.y = -item.height;
-    item.speed = BLOCK.speed + BLOCK.speedPerLevel * (state.level - 1) + random() * BLOCK.speedJitter;
-  }
-
-  function spawnCoin() {
-    const item = freeItem();
-    if (item === null) return;
-    item.active = true;
-    item.kind = KIND_COIN;
-    item.width = COIN.size;
-    item.height = COIN.size;
-    item.x = random() * (FIELD.width - item.width);
-    item.y = -item.height;
-    item.speed = COIN.speed + COIN.speedPerLevel * (state.level - 1);
-  }
-
-  function blockInterval() {
-    return Math.max(BLOCK.minInterval, BLOCK.interval * BLOCK.intervalScale ** (state.level - 1));
-  }
-
-  /**
-   * One fixed step. `direction` is -1, 0 or 1 (left, still, right). With `harmless` set (the title
-   * screen's backdrop) things fall but nothing touches the player and nothing scores.
-   */
-  function step(dt, direction, harmless) {
-    let events = 0;
-    state.elapsed += dt;
-    state.level = Math.min(LEVEL.max, 1 + Math.floor(state.elapsed / LEVEL.seconds));
-
-    player.x = Math.min(FIELD.width - player.width, Math.max(0, player.x + direction * PLAYER.speed * dt));
-    if (player.invulnerable > 0) player.invulnerable = Math.max(0, player.invulnerable - dt);
-
-    state.blockTimer -= dt;
-    if (state.blockTimer <= 0) {
-      spawnBlock();
-      state.blockTimer += blockInterval();
-    }
-    state.coinTimer -= dt;
-    if (state.coinTimer <= 0) {
-      spawnCoin();
-      state.coinTimer += COIN.interval + random() * COIN.intervalJitter;
-    }
-
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index];
-      if (!item.active) continue;
-      item.y += item.speed * dt;
-      if (item.y > FIELD.groundY) {
-        item.active = false;
-        if (item.kind === KIND_BLOCK && !harmless) state.score += BLOCK.dodgePoints;
-        continue;
-      }
-      if (harmless || !overlaps(item, player)) continue;
-      if (item.kind === KIND_COIN) {
-        item.active = false;
-        state.score += COIN.points;
-        events |= EVENT_COIN;
-      } else if (player.invulnerable === 0) {
-        item.active = false;
-        state.lives -= 1;
-        player.invulnerable = PLAYER.invulnerable;
-        events |= EVENT_HIT;
-        if (state.lives === 0) {
-          events |= EVENT_OVER;
-          break;
-        }
-      }
-    }
-    return events;
-  }
-
-  reset();
-  return { state, reset, step };
+// Vertex colour by biome, height, slope and field-cell patchwork.
+export function terrainColor(x, z, h, slope) {
+  const n = fbm(x * 0.01 + 3, z * 0.01);
+  // Haor: green-gold field cells, wet mud near water.
+  const cell = hash(Math.floor(x / 130), Math.floor(z / 130));
+  let col = mixC(C(104, 188, 82), C(222, 208, 104), cell);
+  col = mixC(col, C(64, 128, 66), n * 0.5);
+  if (h < 4.5) col = mixC(C(112, 96, 62), col, clamp(h / 4.5, 0, 1));
+  // Tea hills: deep layered greens, pale paths on terrace edges.
+  let tea = mixC(C(56, 148, 74), C(140, 204, 96), clamp(h / 220, 0, 1));
+  tea = mixC(tea, C(168, 196, 120), Math.pow(n, 3) * 0.7);
+  col = mixC(col, tea, smooth(2050, 2450, z));
+  // Alpine: pine dark low, rock mid, snow high.
+  let alp = mixC(C(56, 122, 80), C(128, 136, 146), smooth(80, 230, h));
+  alp = mixC(alp, C(248, 250, 253), smooth(210, 340, h));
+  if (h < 14) alp = mixC(C(150, 164, 150), alp, clamp(h / 14, 0, 1)); // lake shore
+  col = mixC(col, alp, smooth(4250, 4650, z));
+  // Coast: sand at shore, grass inland, scrub on hills.
+  let coast = mixC(C(122, 192, 96), C(76, 150, 80), clamp(h / 160, 0, 1));
+  coast = mixC(C(232, 214, 160), coast, smooth(2, 14, h));
+  col = mixC(col, coast, smooth(6450, 6850, z));
+  // Steep faces read as rock everywhere.
+  col = mixC(col, C(122, 110, 98), smooth(0.55, 1.1, slope) * 0.75);
+  const shade = 0.92 + n * 0.16;
+  return [col[0] * shade, col[1] * shade, col[2] * shade];
 }
+export { hash, fbm, clamp, smooth, mix };

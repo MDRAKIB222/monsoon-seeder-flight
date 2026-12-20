@@ -1,134 +1,91 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s steps
-// (several in a slow frame, none in a fast one), and the renderer paints what is there. The game
-// moves between four screens: title, play, paused and game over.
-//
-// ?seed=N fixes the falling pattern. ?shot=start|play|end (with &seed=N) stages that scene
-// instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, LIVES, STEP } from './config.js';
-import { createRandom } from './random.js';
-import { createWorld, EVENT_HIT, EVENT_OVER } from './world.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// Boot, fixed-step loop, HUD, title/pause/results overlays.
+// ?shot=1..4 stages a real course moment and sets window.__shotReady.
+import { LEGS, BEST_KEY, legAt } from './config.js';
+import { createState, resetRun, step, dropPod, hudNumbers } from './flight.js';
+import { createInput } from './input.js';
+import { createRenderer } from './render.js';
+import { createAudio } from './audio.js';
 import { stageShot } from './shots.js';
 
-/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
-const MAX_FRAME = 0.25;
-
+const canvas = document.getElementById('game');
+const $ = id => document.getElementById(id);
+const state = createState();
+const input = createInput(canvas);
+const renderer = createRenderer(canvas);
+const audio = createAudio();
 const params = new URLSearchParams(window.location.search);
 const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
 
-const canvas = document.getElementById('game');
-const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
-const renderer = createRenderer(canvas);
-
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
-  }
+function best() { try { return Number(localStorage.getItem(BEST_KEY)) || 0; } catch { return 0; } }
+function saveBest(v) { try { localStorage.setItem(BEST_KEY, String(v)); } catch { /* private mode */ } }
+function fmtTimer(t) {
+  t = Math.max(0, Math.ceil(t));
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+}
+function updateHud() {
+  const n = hudNumbers(state);
+  $('alt').textContent = n.altFt.toLocaleString('en-US');
+  $('spd').textContent = n.speedKt;
+  $('hdg').textContent = `${String(n.headingDeg).padStart(3, '0')}°`;
+  $('score').textContent = state.score.toLocaleString('en-US');
+  $('gate').textContent = state.gate >= 12 ? 'LAND ON THE STRIP' : `GATE ${state.gate + 1}/12`;
+  $('sub').textContent = `${LEGS[legAt(state.pos.z)].name} · ⏱ ${fmtTimer(state.timer)} · 🌱 pods ${state.podsLeft}`;
+  $('msg').textContent = state.messageT > 0 ? state.message : '';
+}
+function showCard(html) { $('card').innerHTML = html; $('overlay').classList.remove('hidden'); }
+function hideCard() { $('overlay').classList.add('hidden'); }
+function titleCard() {
+  showCard(`<h1>MONSOON SEEDER</h1><p><b>Haor to Hills.</b> The rains are coming. Fly the
+    crop-duster through <b>12 gates</b>, drop <b>seed pods</b> on the glowing fields with
+    <b>SPACE</b>, then land on the coastal strip.</p>
+    <p>◀ ▶ steer · ▲ ▼ climb/dive · W/S throttle · mouse steers too<br>
+    Best score: <b>${best().toLocaleString('en-US')}</b></p>
+    <button id="startBtn">START ENGINE</button>`);
+  $('startBtn').onclick = startRun;
+}
+function startRun() { audio.start(); hideCard(); resetRun(state); }
+function doneCard() {
+  if (state.score > best()) saveBest(state.score);
+  const fields = state.fieldsHit.filter(Boolean).length;
+  showCard(`<h1>Grade ${state.grade}</h1><p>Touchdown on the coast strip.</p>
+    <p>Score <b>${state.score.toLocaleString('en-US')}</b> · fields seeded <b>${fields}/4</b> ·
+    time left <b>${fmtTimer(state.timer)}</b> · checkpoints used <b>${state.crashes}</b><br>
+    Best score: <b>${best().toLocaleString('en-US')}</b></p>
+    <button id="againBtn">FLY AGAIN</button>`);
+  $('againBtn').onclick = startRun;
 }
 
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best score then lasts this visit only.
-  }
-}
-
-function runShot(name) {
-  const scene = stageShot(name, world);
+if (shot) {
+  stageShot(shot, state);
   let painted = 0;
-  function paint() {
-    renderer.draw(world.state, scene.screen, scene.best);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
+  const paint = () => {
+    renderer.draw(state); updateHud(); painted++;
+    if (painted < 3) requestAnimationFrame(paint); else window.__shotReady = true;
+  };
   requestAnimationFrame(paint);
-}
-
-function runGame() {
-  const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
-
-  // Screen readers (and anyone watching the page's text) hear the screen changes and each hit.
-  function announce(message) {
-    status.textContent = message;
-  }
-
-  function startGame() {
-    world.reset();
-    accumulator = 0;
-    screen = SCREEN_PLAY;
-    announce(`Playing. ${LIVES} lives.`);
-  }
-
-  function endGame() {
-    screen = SCREEN_OVER;
-    if (world.state.score > best) {
-      best = world.state.score;
-      saveBest(best);
-    }
-    announce(`Game over. Score ${world.state.score}. Best ${best}.`);
-  }
-
-  function handleActions() {
-    const actions = input.takeActions();
-    if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startGame();
-    else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    } else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && screen === SCREEN_PAUSED) {
-      screen = SCREEN_PLAY;
-      announce('Playing.');
-    }
-  }
-
-  function step() {
-    if (screen === SCREEN_TITLE) {
-      world.step(STEP, 0, true);
-      return;
-    }
-    const events = world.step(STEP, input.direction(), false);
-    if (events & EVENT_OVER) endGame();
-    else if (events & EVENT_HIT) announce(world.state.lives === 1 ? 'Hit. 1 life left.' : `Hit. ${world.state.lives} lives left.`);
-  }
-
-  function frame(now) {
+} else {
+  titleCard();
+  let last = performance.now(), acc = 0, wasDone = false;
+  const frame = now => {
     requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    handleActions();
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
-      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
-        step();
-        accumulator -= STEP;
-      }
-    } else {
-      accumulator = 0;
+    let dt = Math.min(0.25, (now - last) / 1000); last = now;
+    if (input.take('Enter') && state.mode !== 'playing') startRun();
+    if (input.take('KeyP')) {
+      if (state.mode === 'playing') { state.mode = 'paused'; showCard('<h1>Paused</h1><p>Press P to fly on.</p>'); }
+      else if (state.mode === 'paused') { state.mode = 'playing'; hideCard(); }
     }
-    renderer.draw(world.state, screen, best);
-  }
-
-  // Leaving the tab pauses a running game rather than letting blocks fall unseen.
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    }
-  });
-
-  announce('Block Dodger. Press Space or click to start.');
+    if (input.take('KeyM')) audio.toggleMute();
+    if (input.take('Space')) { audio.start(); dropPod(state); }
+    if (input.take('KeyR') && state.mode === 'playing') { state.timer = Math.max(state.timer, 20); state.pos.z -= 1; state.message = 'Checkpoint'; state.messageT = 1.5; }
+    const prevGate = state.gate, prevFields = state.fieldsHit.filter(Boolean).length;
+    acc += dt;
+    while (acc >= 1 / 60) { step(state, input.poll(), 1 / 60); acc -= 1 / 60; }
+    if (state.gate > prevGate) audio.chime(920);
+    if (state.fieldsHit.filter(Boolean).length > prevFields) audio.chime(660);
+    audio.engine(state.throttle, state.mode === 'playing');
+    if (state.mode === 'done' && !wasDone) { wasDone = true; doneCard(); }
+    if (state.mode === 'playing') wasDone = false;
+    renderer.draw(state); updateHud();
+  };
   requestAnimationFrame(frame);
 }
-
-if (shot) runShot(shot);
-else runGame();
